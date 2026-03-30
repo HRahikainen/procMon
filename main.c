@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <getopt.h>
 #include <signal.h>
 #include <unistd.h>
@@ -33,6 +34,35 @@ void print_usage(char **argv)
     printf("  -h, --help:                        Show this help message\n");
 }
 
+int read_available_memory(long *available_mb)
+{
+    FILE *meminfo_file = fopen("/proc/meminfo", "r");
+    if (!meminfo_file)
+    {
+        perror("Error opening /proc/meminfo");
+        return -1;
+    }
+
+    char line[128];
+    int found = 0;
+    while (fgets(line, sizeof(line), meminfo_file))
+    {
+        if (strncmp(line, "MemAvailable:", 13) == 0)
+        {
+            long kb_val = 0; // according to man page is %lu, check range
+            if (sscanf(line, "MemAvailable: %ld kB", &kb_val) == 1)
+            {
+                *available_mb = kb_val / 1024;
+                found = 1;
+                break;
+            }
+        }
+    }
+
+    fclose(meminfo_file);
+    return found ? 0 : -1;
+}
+
 int app_main(struct Config config)
 {
     struct sigaction sig_action = {0};
@@ -62,7 +92,19 @@ int app_main(struct Config config)
             break;
         }
 
-        puts("Polling...");
+        long mem_avail = 0;
+        if (read_available_memory(&mem_avail) == 0)
+        {
+            if (mem_avail < config.mem_min_threshold_MB)
+            {
+                fprintf(stderr, "ALERT: Available memory (%ld MB) below threshold (%d MB)\n", mem_avail, config.mem_min_threshold_MB);
+            }
+            printf("mem_avail=%ldMB\n", mem_avail);
+        }
+        else
+        {
+            fprintf(stderr, "Failed to read memory metrics\n");
+        }
     }
 
     puts("\nExiting gracefully...");
