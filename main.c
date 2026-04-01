@@ -63,6 +63,48 @@ int read_available_memory(long *available_mb)
     return found ? 0 : -1;
 }
 
+int read_netif_stats(void)
+{
+    FILE *net_dev_file = fopen("/proc/net/dev", "r");
+    if (!net_dev_file)
+    {
+        perror("Error opening /proc/net/dev");
+        return -1;
+    }
+
+    // Exclude header rows (2)
+    char line[512];
+
+    while (fgets(line, sizeof(line), net_dev_file))
+    {
+        char *colon = strchr(line, ':');
+        if (!colon)
+        {
+            continue;
+        }
+
+        *colon = '\0'; // Split the line at the colon
+        char *iface_name = line;
+        while (*iface_name == ' ')
+        {
+            iface_name++; // Trim leading spaces
+        }
+
+        unsigned long long rx = 0;
+        unsigned long long tx = 0;
+        // After the colon: RX bytes is field 1, TX bytes is field 9.
+        // Skip 7 fields in between using %*u
+        char *data_columns = colon + 1;
+
+        if (sscanf(data_columns, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) == 2)
+        {
+            printf("%s_rx=%llu, %s_tx=%llu\n", iface_name, rx, iface_name, tx);
+        }
+    }
+    fclose(net_dev_file);
+    return 0;
+}
+
 int app_main(struct Config config)
 {
     struct sigaction sig_action = {0};
@@ -104,6 +146,11 @@ int app_main(struct Config config)
         else
         {
             fprintf(stderr, "Failed to read memory metrics\n");
+        }
+
+        if (read_netif_stats())
+        {
+            fprintf(stderr, "Failed to read network metrics\n");
         }
     }
 
