@@ -18,6 +18,20 @@ struct Config
     int polling_interval_s;
 };
 
+struct CPUStats
+{
+    unsigned long long t_user_mode;
+    unsigned long long t_nice;
+    unsigned long long t_system;
+    unsigned long long t_idle;
+    unsigned long long t_iowait;
+    unsigned long long t_irq;
+    unsigned long long t_softirq;
+    unsigned long long t_steal;
+    unsigned long long t_guest;
+    unsigned long long t_guest_nice;
+};
+
 volatile sig_atomic_t keep_running = 1;
 
 void shutdown_signal_handler(int signum)
@@ -61,6 +75,72 @@ int read_available_memory(long *available_mb)
 
     fclose(meminfo_file);
     return found ? 0 : -1;
+}
+
+int read_cpu_stats(struct CPUStats *stats)
+{
+    FILE *cpu_stat_file = fopen("/proc/stat", "r");
+    if (!cpu_stat_file)
+    {
+        perror("Error opening /proc/stat");
+        return -1;
+    }
+
+    char line[128];
+    int found = 0;
+    if (fgets(line, sizeof(line), cpu_stat_file))
+    {
+        unsigned long long t_user_mode = 0;
+        unsigned long long t_nice = 0;
+        unsigned long long t_system = 0;
+        unsigned long long t_idle = 0;
+        unsigned long long t_iowait = 0;
+        unsigned long long t_irq = 0;
+        unsigned long long t_softirq = 0;
+        unsigned long long t_steal = 0;
+        unsigned long long t_guest = 0;
+        unsigned long long t_guest_nice = 0;
+
+        if (sscanf(line, "cpu  %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu", &t_user_mode, &t_nice, &t_system, &t_idle, &t_iowait, &t_irq, &t_softirq, &t_steal, &t_guest, &t_guest_nice) == 10)
+        {
+            stats->t_user_mode = t_user_mode;
+            stats->t_nice = t_nice;
+            stats->t_system = t_system;
+            stats->t_idle = t_idle;
+            stats->t_iowait = t_iowait;
+            stats->t_irq = t_irq;
+            stats->t_softirq = t_softirq;
+            stats->t_steal = t_steal;
+            stats->t_guest = t_guest;
+            stats->t_guest_nice = t_guest_nice;
+            found = 1;
+        }
+    }
+
+    fclose(cpu_stat_file);
+    return found ? 0 : -1;
+}
+
+double calc_avg_cpu_time_percentage(struct CPUStats prev, struct CPUStats curr)
+{
+    unsigned long long prev_idle = prev.t_idle + prev.t_iowait;
+    unsigned long long curr_idle = curr.t_idle + curr.t_iowait;
+
+    unsigned long long prev_total = prev.t_user_mode + prev.t_nice + prev.t_system + prev.t_idle +
+                                    prev.t_iowait + prev.t_irq + prev.t_softirq + prev.t_steal;
+    unsigned long long curr_total = curr.t_user_mode + curr.t_nice + curr.t_system + curr.t_idle +
+                                    curr.t_iowait + curr.t_irq + curr.t_softirq + curr.t_steal;
+
+    unsigned long long total_diff = curr_total - prev_total;
+    unsigned long long idle_diff = curr_idle - prev_idle;
+
+    if (total_diff == 0)
+    {
+        // Avoid division by zero
+        return -1.0;
+    }
+
+    return (double)(total_diff - idle_diff) / (double)total_diff * 100.0;
 }
 
 int read_netif_stats(void)
@@ -126,6 +206,12 @@ int app_main(struct Config config)
         return 1;
     }
 
+    struct CPUStats prev_cpu_stats;
+    if (read_cpu_stats(&prev_cpu_stats))
+    {
+        fprintf(stderr, "Failed to get initial CPU snapshot\n");
+    }
+
     while (keep_running)
     {
         unsigned int remaining_sleep = sleep(config.polling_interval_s);
@@ -148,10 +234,35 @@ int app_main(struct Config config)
             fprintf(stderr, "Failed to read memory metrics\n");
         }
 
+        struct CPUStats curr_cpu_stats;
+        if (read_cpu_stats(&curr_cpu_stats) == 0)
+        {
+            double avg_cpu_time_percentage = calc_avg_cpu_time_percentage(prev_cpu_stats, curr_cpu_stats);
+            if (avg_cpu_time_percentage > config.cpu_max_threshold_percent)
+            {
+                fprintf(stderr, "ALERT: CPU usage (%.1f%%) above threshold (%d%%)\n", avg_cpu_time_percentage, config.cpu_max_threshold_percent);
+            }
+
+            if (avg_cpu_time_percentage < 0.0)
+            {
+                fprintf(stderr, "Div by zero, error in calc_avg_cpu_time_percentage\n");
+            }
+            else
+            {
+                printf("cpu_avg=%.1f%%\n", avg_cpu_time_percentage);
+                prev_cpu_stats = curr_cpu_stats;
+            }
+        }
+        else
+        {
+            fprintf(stderr, "Failed to read CPU metrics\n");
+        }
+
         if (read_netif_stats())
         {
             fprintf(stderr, "Failed to read network metrics\n");
         }
+        puts("");
     }
 
     puts("\nExiting gracefully...");
@@ -199,11 +310,6 @@ int main(int argc, char **argv)
             break;
         }
     }
-
-    printf("Config:\n");
-    printf("  mem_min_threshold_MB: %d\n", config.mem_min_threshold_MB);
-    printf("  cpu_max_threshold_percent: %d\n", config.cpu_max_threshold_percent);
-    printf("  polling_interval_s: %d\n", config.polling_interval_s);
 
     return app_main(config);
 }
