@@ -5,6 +5,7 @@
 #include <string.h>
 #include <getopt.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 
 #define PROCMON_MEM_MIN_MB_DEFAULT 256
@@ -38,6 +39,18 @@ void shutdown_signal_handler(int signum)
 {
     (void)signum;
     keep_running = 0;
+}
+
+void get_timestamp_str(char *buf, size_t len)
+{
+    time_t now = time(NULL);
+    struct tm *t = localtime(&now);
+    if (!t)
+    {
+        snprintf(buf, len, "[ERROR]");
+        return;
+    }
+    strftime(buf, len, "[%Y-%m-%d %H:%M:%S]", t);
 }
 
 void print_usage(char **argv)
@@ -178,7 +191,7 @@ int read_netif_stats(void)
 
         if (sscanf(data_columns, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) == 2)
         {
-            printf("%s_rx=%llu, %s_tx=%llu\n", iface_name, rx, iface_name, tx);
+            printf(" %s_rx=%llu %s_tx=%llu", iface_name, rx, iface_name, tx);
         }
     }
     fclose(net_dev_file);
@@ -220,49 +233,62 @@ int app_main(struct Config config)
             break;
         }
 
+        char ts[32];
+        get_timestamp_str(ts, sizeof(ts));
+
         long mem_avail = 0;
-        if (read_available_memory(&mem_avail) == 0)
+        int mem_ok = (read_available_memory(&mem_avail) == 0);
+        if (mem_ok)
         {
             if (mem_avail < config.mem_min_threshold_MB)
             {
-                fprintf(stderr, "ALERT: Available memory (%ld MB) below threshold (%d MB)\n", mem_avail, config.mem_min_threshold_MB);
+                fprintf(stderr, "%s ALERT: Available memory (%ld MB) below threshold (%d MB)\n", ts, mem_avail, config.mem_min_threshold_MB);
             }
-            printf("mem_avail=%ldMB\n", mem_avail);
+        }
+
+        struct CPUStats curr_cpu_stats;
+        double cpu_pct = -1.0;
+        int cpu_ok = (read_cpu_stats(&curr_cpu_stats) == 0);
+        if (cpu_ok)
+        {
+            cpu_pct = calc_avg_cpu_time_percentage(prev_cpu_stats, curr_cpu_stats);
+            if (cpu_pct > config.cpu_max_threshold_percent)
+            {
+                fprintf(stderr, "%s ALERT: CPU usage (%.1f%%) above threshold (%d%%)\n", ts, cpu_pct, config.cpu_max_threshold_percent);
+            }
+            prev_cpu_stats = curr_cpu_stats;
+        }
+
+        // Print summary line
+        printf("%s", ts);
+        if (mem_ok)
+        {
+            printf(" mem_avail=%ldMB", mem_avail);
         }
         else
         {
             fprintf(stderr, "Failed to read memory metrics\n");
         }
 
-        struct CPUStats curr_cpu_stats;
-        if (read_cpu_stats(&curr_cpu_stats) == 0)
+        if (cpu_ok && cpu_pct >= 0)
         {
-            double avg_cpu_time_percentage = calc_avg_cpu_time_percentage(prev_cpu_stats, curr_cpu_stats);
-            if (avg_cpu_time_percentage > config.cpu_max_threshold_percent)
-            {
-                fprintf(stderr, "ALERT: CPU usage (%.1f%%) above threshold (%d%%)\n", avg_cpu_time_percentage, config.cpu_max_threshold_percent);
-            }
-
-            if (avg_cpu_time_percentage < 0.0)
-            {
-                fprintf(stderr, "Div by zero, error in calc_avg_cpu_time_percentage\n");
-            }
-            else
-            {
-                printf("cpu_avg=%.1f%%\n", avg_cpu_time_percentage);
-                prev_cpu_stats = curr_cpu_stats;
-            }
+            printf(" cpu_avg=%.1f%%", cpu_pct);
         }
-        else
+        else if (!cpu_ok)
         {
             fprintf(stderr, "Failed to read CPU metrics\n");
         }
+        else
+        {
+            fprintf(stderr, "Failed to calculate CPU usage\n");
+        }
 
-        if (read_netif_stats())
+        if (read_netif_stats() != 0)
         {
             fprintf(stderr, "Failed to read network metrics\n");
         }
-        puts("");
+        printf("\n");
+        fflush(stdout);
     }
 
     puts("\nExiting gracefully...");
