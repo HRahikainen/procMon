@@ -156,6 +156,22 @@ double calc_avg_cpu_time_percentage(struct CPUStats prev, struct CPUStats curr)
     return (double)(total_diff - idle_diff) / (double)total_diff * 100.0;
 }
 
+void format_bytes(unsigned long long bytes, char *buf, size_t len)
+{
+    const unsigned long long kB = 1024ULL;
+    const unsigned long long MB = 1024ULL * kB;
+    const unsigned long long GB = 1024ULL * MB;
+
+    if (bytes >= GB)
+        snprintf(buf, len, "%.1fGB", (double)bytes / GB);
+    else if (bytes >= MB)
+        snprintf(buf, len, "%.1fMB", (double)bytes / MB);
+    else if (bytes >= kB)
+        snprintf(buf, len, "%.1fkB", (double)bytes / kB);
+    else
+        snprintf(buf, len, "%lluB", bytes);
+}
+
 int read_netif_stats(void)
 {
     FILE *net_dev_file = fopen("/proc/net/dev", "r");
@@ -191,7 +207,11 @@ int read_netif_stats(void)
 
         if (sscanf(data_columns, "%llu %*u %*u %*u %*u %*u %*u %*u %llu", &rx, &tx) == 2)
         {
-            printf(" %s_rx=%llu %s_tx=%llu", iface_name, rx, iface_name, tx);
+            char rx_buf[32];
+            char tx_buf[32];
+            format_bytes(rx, rx_buf, sizeof(rx_buf));
+            format_bytes(tx, tx_buf, sizeof(tx_buf));
+            printf(" %s_rx=%s %s_tx=%s", iface_name, rx_buf, iface_name, tx_buf);
         }
     }
     fclose(net_dev_file);
